@@ -1,0 +1,434 @@
+---
+title: "AWF Priority Landscapes: Analysis Walkthrough"
+subtitle: "The code, the figures, the maps and the active landscapes"
+author: "Isaac Nduta Mureithi (OPALS, University of Exeter and African Wildlife Foundation)"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    theme: flatly
+    df_print: kable
+---
+
+```{r setup, include=FALSE}
+if (!requireNamespace("here", quietly = TRUE)) install.packages("here")
+suppressPackageStartupMessages(library(dplyr))
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, out.width = "100%")
+
+awf <- read.csv(here::here("data/processed/awf_landscapes_clean.csv"))
+fig <- function(file) knitr::include_graphics(here::here("outputs/figures", file), rel_path = FALSE)
+num <- function(x, d = 0) format(round(x, d), big.mark = ",", nsmall = d, trim = TRUE)
+```
+
+```{r build-interactive, include=FALSE}
+# Runs the code chunks of the main pipeline so the interactive maps are exactly the same as there.
+# ggsave() and write_csv() are switched off so nothing in the repository is overwritten.
+src    <- readLines(here::here("scripts/Mureithi_Isaac-AWF_Landscapes.Rmd"), encoding = "UTF-8")
+starts <- grep("^```\\{r", src)
+ends   <- grep("^```\\s*$", src)
+code   <- unlist(lapply(starts, function(s) src[seq(s + 1, min(ends[ends > s]) - 1)]))
+
+pipe <- new.env(parent = globalenv())
+pipe$ggsave    <- function(...) invisible(NULL)
+pipe$write_csv <- function(...) invisible(NULL)
+invisible(capture.output(eval(parse(text = code, encoding = "UTF-8"), envir = pipe)))
+
+interactive_map <- function(name) {
+  tmap::tmap_mode("view")
+  pipe[[name]]
+}
+```
+
+# Purpose
+
+This document explains the analysis pipeline for the `r nrow(awf)` AWF priority landscapes: what the code
+does, what each figure and map shows, and how the active landscapes compare. It is written for
+conservation planning and conservation geography colleagues.
+
+**Read these first**
+
+- The analysis is **descriptive**. It supports discussion and does not rank or prioritise landscapes.
+- Map points are **approximate, hand-placed locations**, not landscape polygons.
+- Class breaks, colours and median cut-offs are analytical choices that can be changed.
+
+Across the portfolio: `r num(sum(awf$Km_sq))` km², `r num(sum(awf$Pop30_SSP2) / 1e6, 1)` million people
+projected in 2030, `r num(sum(awf$AGB22_Mt))` Mt of above-ground biomass and a net
+`r num(sum(awf$CropNet17_25_ha))` ha of cropland gained between 2017 and 2025.
+
+# Data
+
+The attributes were extracted per landscape in Google Earth Engine and stored in
+`data/raw/awf_landscapes_raw.xlsx`.
+
+| Theme | Source | Period |
+|---|---|---|
+| Land cover and cropland change | Esri / Impact Observatory Sentinel-2 10 m | 2017 and 2025 |
+| Population | Wang, Meng & Long projections (SSP2) | 2030 and 2050 |
+| Biodiversity | AWF Africa Key Biodiversity Areas (KBA) layer | current |
+| Protected areas | World Database on Protected Areas (WDPA) | current |
+| Above-ground biomass | ESA CCI Biomass v6, 100 m | 2022 |
+| Rainfall | CHIRPS | 1991 to 2020 mean |
+| Country boundaries | Natural Earth | current |
+
+# How the code works
+
+The pipeline is one R Markdown file, `scripts/Mureithi_Isaac-AWF_Landscapes.Rmd`. It runs top to bottom.
+The snippets below are shortened to show the idea and are not run here.
+
+## Packages and file paths
+
+`pacman::p_load()` installs (if needed) and loads the packages. Every file path uses `here::here()`, so a
+chunk works whether it is knitted or run on its own.
+
+## Data preparation
+
+The raw sheet is read, percentages stored as text are converted to numbers, and new variables are derived.
+
+```{r, echo=TRUE, eval=FALSE}
+awf <- awf_raw %>%
+  mutate(
+    Protected_pct = parse_number(as.character(Protected_pct)),
+    PopGrowth_pct = (Pop50_SSP2 - Pop30_SSP2) / Pop30_SSP2 * 100,
+    PopDens30     = Pop30_SSP2 / Km_sq,
+    ProtectionGap = Protected_pct - KBA_pct
+  )
+```
+
+The cleaned table is saved to `data/processed/awf_landscapes_clean.csv`. This document reads that file.
+
+## Shared theme and palette
+
+`theme_awf()` and a set of named colours keep the figures consistent.
+
+## Statistical plots
+
+Plots are built with `ggplot2`. `ggrepel` keeps labels apart, `patchwork` combines panels and `ggsave()`
+writes each PNG to `outputs/figures/`.
+
+## Spatial data preparation
+
+Point locations come from `data/raw/awf_landscape_centroids.csv` and are joined to the data by
+`LandscapeID`. They are turned into spatial points, checked against country boundaries and projected to an
+equal-area projection centred on Africa.
+
+```{r, echo=TRUE, eval=FALSE}
+awf_pts <- awf %>%
+  left_join(centroids, by = "LandscapeID") %>%
+  st_as_sf(coords = c("lon", "lat"), crs = 4326)
+```
+
+## The shared map helper
+
+`bubble_map()` draws every static map in the same layout: an Africa overview, an East Africa zoom (where
+many landscapes are close together), leader-line labels and one legend. Each map only supplies what the
+bubble size and colour mean.
+
+```{r, echo=TRUE, eval=FALSE}
+m <- bubble_map(
+  pts = pts_laea,
+  point_layer = function(d) geom_point(data = d, aes(X, Y, size = Km_sq), shape = 21),
+  scales = list(scale_size_area()),
+  title = "...", subtitle = "...", caption = "..."
+)
+```
+
+## Interactive maps
+
+Each map also has a `tmap` version, shown under the static map in the Maps section. Zoom and pan, switch
+basemaps with the layer button and click a bubble for its values. Basemap tiles need an internet connection.
+
+# Statistical plots
+
+## Plot 1: Protection gap
+
+```{r}
+fig("01_protection_gap_dumbbell.png")
+```
+
+**How to read it.** Each line joins the share of a landscape that is KBA to the share that is formally
+protected. The protection gap is protected % minus KBA %.
+
+**What it shows.** A negative gap means KBA coverage is larger than protection:
+`r sum(awf$ProtectionGap < 0)` landscapes, led by Okavango, Tai-Sapo Forest and The Sudd. The comparison is
+of shares of area, so it does not show whether the protected land and the KBA land overlap.
+
+## Plot 2: Cropland change
+
+```{r}
+fig("02_cropland_dynamics_bar.png")
+```
+
+**How to read it.** Net cropland change from 2017 to 2025 in hectares. Red-brown is expansion and green is
+contraction.
+
+**What it shows.** `r sum(awf$CropNet17_25_ha > 0)` landscapes expanded and `r sum(awf$CropNet17_25_ha < 0)`
+contracted. Kidepo-Imatong has the largest increase and KAZA the largest decrease.
+
+## Plot 3: Population growth and natural cover
+
+```{r}
+fig("03_population_nature_scatter.png")
+```
+
+**How to read it.** Natural cover in 2025 (all land that is not cropland or built-up) against projected
+population growth from 2030 to 2050. Dashed lines are medians and the horizontal scale is stretched
+towards 100%.
+
+**What it shows.** The upper right holds landscapes that are still largely natural and face faster growth.
+The median natural cover is about 98%, so differences near that line are small.
+
+## Plot 4: Carbon stock and cropland threat
+
+```{r}
+fig("04_carbon_threat_quadrant.png")
+```
+
+**How to read it.** Relative cropland change against biomass density, split at the medians. Bubble size is
+total biomass. Both axes are on log-type scales.
+
+**What it shows.** The upper right is high carbon with faster cropland growth, for example
+Maringa-Lopori-Wamba and Tai-Sapo Forest.
+
+## Plot 5: Overview panel
+
+```{r}
+fig("05_composite_overview.png")
+```
+
+Plots 1 to 4 combined on one page for reports and slides.
+
+## Plot 6: Rainfall and biomass
+
+```{r}
+fig("14_rainfall_biomass_scatter.png")
+```
+
+**How to read it.** The line is the usual biomass density for a given annual rainfall (a power law fitted on
+log scales). The band is within a factor of two of it.
+
+**What it shows.** Biomass rises with rainfall (R² about 0.70). Landscapes with less than 50% valid biomass
+coverage are left out of the fit. Rainfall alone ignores seasonality, soils, fire and elevation.
+
+# Maps
+
+In each map the **bubble size** shows one quantity and the **colour** shows another.
+
+## Map 1: Where the landscapes are
+
+```{r}
+fig("06_map_landscape_locations.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m1_view")
+```
+
+Bubble area is landscape area. Use it to orient before reading the other maps.
+
+## Map 2: Protection gap
+
+```{r}
+fig("07_map_protection_gap.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m2_view")
+```
+
+Colour is the protection gap (teal: KBA share exceeds protection; orange: protection exceeds KBA share).
+Bubble size is KBA area. Landscapes with almost no KBA are drawn at a minimum size.
+
+## Map 3: Cropland change in hectares
+
+```{r}
+fig("08_map_cropland_change_absolute.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m3_view")
+```
+
+Bubble area is the size of the net change and colour is its direction. It shows where the most land changed.
+
+## Map 4: Cropland change in percent
+
+```{r}
+fig("09_map_cropland_change_relative.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m4_view")
+```
+
+The same layout, with bubble area as a percentage of 2017 cropland. Large percentages can come from very
+small starting areas (Kalahari started with under 100 ha), so read Maps 3 and 4 together.
+
+## Map 5: Carbon stock and cropland threat
+
+```{r}
+fig("10_map_carbon_threat.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m5_view")
+```
+
+Bubble area is total above-ground biomass. Colour combines high or low biomass density with high or low
+cropland change, as in Plot 4. Dark red-brown is high carbon and high threat.
+
+## Map 6: Demographic pressure
+
+```{r}
+fig("11_map_population_pressure.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m6_view")
+```
+
+Bubble area is population density in 2030 and colour is projected growth to 2050. The densest places are
+not always the fastest growing.
+
+## Map 7: Land conversion in 2025
+
+```{r}
+fig("12_map_land_conversion.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m7_view")
+```
+
+Bubble area is cropland plus built-up land in hectares and colour is its share of the landscape. It
+separates large footprints (Kidepo-Imatong) from heavily converted small landscapes (Rift Valley, Bale).
+
+## Map 8: Rainfall and biomass
+
+```{r}
+fig("13_map_rainfall_biomass.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m8_view")
+```
+
+Bubble area is biomass density and colour is mean annual rainfall.
+
+## Map 9: Biomass compared with what rainfall suggests
+
+```{r}
+fig("15_map_biomass_vs_rainfall.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m9_view")
+```
+
+Colour is observed divided by expected biomass density (from Plot 6): brown is less than expected and teal
+is more. Bubble area is the difference in total biomass. A shortfall is a reason to look closer, not proof
+of degradation.
+
+## Map 10: Overlap of three indicators
+
+```{r}
+fig("16_map_indicator_overlap.png")
+```
+
+**Interactive version**
+
+```{r}
+interactive_map("m10_view")
+```
+
+Colour counts how many of three indicators are at or above the median: KBA share, biomass density and
+relative cropland change. It is a simple overlap, not a priority score.
+
+# Active landscapes
+
+The active landscapes are listed below, using the names in the analysis data.
+
+```{r}
+active <- c("Bili Uele", "Campo-Ma'an", "Dja", "Faro-Gashaka Gumti", "Kidepo-Imatong", "Lake Mburo",
+            "Maasai-Steppe", "Maringa-Lopori-Wamba", "Simien", "Tsavo-Mkomazi", "Virungas",
+            "Selous-Kilombero")
+stopifnot(all(active %in% awf$LandscapeName))
+
+act <- awf[match(active, awf$LandscapeName), ] %>%
+  mutate(Indicators = (KBA_pct >= median(awf$KBA_pct)) +
+                      (AGB22_MgHa >= median(awf$AGB22_MgHa)) +
+                      (CropPctChg17_25 >= median(awf$CropPctChg17_25)))
+
+knitr::kable(data.frame(`Active landscape` = active, check.names = FALSE))
+```
+
+## Together
+
+The `r nrow(act)` active landscapes cover `r num(sum(act$Km_sq))` km²
+(`r num(100 * sum(act$Km_sq) / sum(awf$Km_sq))`% of the portfolio), hold `r num(sum(act$AGB22_Mt))` Mt of
+biomass (`r num(100 * sum(act$AGB22_Mt) / sum(awf$AGB22_Mt))`%) and gained a net
+`r num(sum(act$CropNet17_25_ha))` ha of cropland.
+
+## Biodiversity and protection
+
+```{r}
+act %>%
+  transmute(Landscape = LandscapeName, `Area (km²)` = num(Km_sq), `KBA (%)` = num(KBA_pct, 1),
+            `Protected (%)` = num(Protected_pct, 1), `Gap (points)` = num(ProtectionGap, 1))
+```
+
+## Land cover and carbon
+
+```{r}
+act %>%
+  transmute(Landscape = LandscapeName, `Natural cover (%)` = num(Natural25_pct, 1),
+            `Net cropland change (ha)` = num(CropNet17_25_ha), `Cropland change (%)` = num(CropPctChg17_25, 1),
+            `Biomass (Mg/ha)` = num(AGB22_MgHa), `Total biomass (Mt)` = num(AGB22_Mt))
+```
+
+## People, rainfall and overlap
+
+```{r}
+act %>%
+  transmute(Landscape = LandscapeName, `People per km² (2030)` = num(PopDens30, 1),
+            `Growth 2030-50 (%)` = num(PopGrowth_pct, 1), `Rainfall (mm)` = num(Rain_91_20_mm),
+            `Indicators met (of 3)` = Indicators)
+```
+
+## Points for discussion
+
+- **Cropland pressure:** Kidepo-Imatong has the largest increase in hectares. Lake Mburo and
+  Maringa-Lopori-Wamba more than doubled in relative terms, the latter from a small base.
+- **Carbon:** Maringa-Lopori-Wamba, Bili Uele and Dja hold most of the biomass in this group.
+- **People:** Virungas and Lake Mburo are very densely populated, and Lake Mburo also has the fastest growth.
+- **Protection:** Simien, Virungas and Maringa-Lopori-Wamba have more KBA coverage than formal protection.
+- **Overlap:** Selous-Kilombero is the only active landscape that meets all three indicators.
+- **To check:** Dja shows cropland falling by almost 100% (from about 2,400 ha). Verify this on imagery,
+  as it may reflect land cover classification rather than real change.
+
+# Caveats and next steps
+
+- Replace approximate points with landscape polygons, which would allow filled (choropleth) maps.
+- Biomass coverage is below 50% in Skeleton Coast-Etosha, Badingalo and Halladegye.
+- "Natural" cover includes rangeland and bare ground, so it is not a measure of condition.
+- Population values are projections.
